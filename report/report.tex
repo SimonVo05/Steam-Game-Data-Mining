@@ -1,0 +1,264 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\setlist{itemsep=2pt, topsep=4pt}
+
+\title{Do Genre Tags Predict Value? Clustering 21,000 Steam Games with Jaccard Distance}
+% TODO: names of all team members (must match the poster)
+\author{[Name 1] \and [Name 2]}
+\date{CS 6/5140 Data Mining, Fall 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We cluster 21,343 paid Steam games by their user tags and ask whether the clusters say anything about value, measured as hours played per dollar. Tags are sets, so we compare games with Jaccard distance, project the distances into Euclidean space with classical MDS, and compare K-Means, Ward hierarchical clustering (HAC) and spectral clustering, with and without IDF tag weighting. The tags do form real groups, such as horror, anime visual novels and turn-based strategy, with silhouette scores about 8 times the chance level (0.053 vs 0.007). But the groups overlap heavily, and although value differs significantly between clusters, cluster membership explains under 1\% of the variation in hours per dollar.
+\end{abstract}
+
+\section{Problem and motivation}
+
+Steam lists over 125,000 games, and players find them mostly through user-applied tags such as ``Roguelike'' or ``Visual Novel''. We ask two questions about those tags:
+\begin{enumerate}
+  \item \textbf{Do tags group games into natural categories?} If they do, the clusters could support recommendations: a player who likes several games in a cluster may like others in it.
+  \item \textbf{Do those categories differ in value?} We measure value as average playtime per dollar of price. If genre predicted value, buyers and stores could use it to set expectations.
+\end{enumerate}
+Both questions are harder than they look. A game carries 1 to 21 tags (median 19) from a vocabulary of 449, many tags are near-universal (``Singleplayer'', ``Indie''), and genres blend into each other. Our intermediate report found that the obvious approach, Euclidean distance on 0/1 tag vectors, gave very weak clusters. This report asks whether a distance built for sets does better, and what the clusters reveal once we can trust them.
+
+\section{Data}
+
+We use the Steam Games Dataset on Kaggle~\cite{dataset} (125,855 games). From it we keep each game's name, genres, user tags, price and average playtime. We then filter to paid games with recorded playtime and real game genres (Table~\ref{tab:cleaning}).
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lr}
+\toprule
+Cleaning step & Games left \\
+\midrule
+Raw dataset & 125,855 \\
+Drop rows missing name, genre, price or playtime & 117,432 \\
+Keep paid games (price $>$ \$0) & 99,085 \\
+Keep games with recorded playtime ($>$ 0 minutes) & 23,500 \\
+Keep games with at least one game genre (drops software) & 23,292 \\
+Keep games with at least one user tag & \textbf{21,343} \\
+\bottomrule
+\end{tabular}
+\caption{Data cleaning steps.}
+\label{tab:cleaning}
+\end{table}
+
+Each game becomes a 0/1 vector over the 449 tags. Its value is \textbf{hours per dollar} = average playtime in hours $\div$ price. Across the 21,343 games the median price is \$3.99, the median average playtime is 3.8 hours, and the median value is 0.98 hours per dollar.
+
+The playtime filter is the largest cut: 76\% of paid games have no recorded playtime, so our sample leans towards games that have been played enough to be tracked. Free games are excluded because hours per dollar is undefined at a price of \$0, so the free-vs-paid comparison planned in the intermediate report was not carried out. The intermediate report clustered a random sample of 1,000 games; this report uses all 21,343 (Section~\ref{sec:did}).
+
+\section{Key idea}
+
+\textbf{Tags are sets, so games should be compared with a set distance, then projected so that every clustering algorithm can use it.}
+
+On 0/1 vectors, squared Euclidean distance counts the tags two games do not share. A game with 20 tags is therefore far from almost everything, and a game with 3 tags is close to almost everything, so Euclidean clusters partly sort games by how many tags they have. Jaccard distance divides by the size of the union instead, so it ignores tags both games lack:
+\begin{equation}
+d_J(A, B) = 1 - \frac{|A \cap B|}{|A \cup B|}
+\end{equation}
+To let rare tags count for more, we also use a weighted Jaccard distance, where each tag $t$ has its inverse document frequency $w_t$ as its weight:
+\begin{equation}
+d_W(A, B) = 1 - \frac{\sum_{t \in A \cap B} w_t}{\sum_{t \in A \cup B} w_t}
+\end{equation}
+The catch is that K-Means and Ward linkage need points in Euclidean space, not a distance table. Following the instructor's suggestion, we use \textbf{classical multidimensional scaling (MDS)}~\cite{torgerson} to place each game in 100 dimensions so that Euclidean distances between the points approximate the Jaccard distances.
+
+The three algorithms then use the Jaccard geometry in different ways: K-Means and Ward HAC~\cite{ward} on the MDS points, and spectral clustering~\cite{ng} directly on the Jaccard similarity graph. If all three agree on the same groups, and those groups differ in hours per dollar, then genre carries real information about value. If not, the tags describe games without telling us what they are worth.
+
+\section{What we did}
+\label{sec:did}
+
+We implemented the full pipeline in Python (NumPy, SciPy, scikit-learn~\cite{sklearn}) and compared 6 setups: 3 algorithms $\times$ 2 distances, each for $k = 2$ to $20$ clusters.
+\begin{enumerate}
+  \item \textbf{Distances.} Both Jaccard distances come from one matrix product: with $X$ the $21{,}343 \times 449$ tag matrix and $W$ the diagonal matrix of tag weights, the shared weight is $X W X^\top$. Each distance table has 455 million entries (1.8\,GB) and takes about 2 seconds.
+  \item \textbf{Projection.} Classical MDS double-centres the squared distances and keeps the 100 largest eigenvectors. Computing only those 100, instead of all 21,343, takes about 6 seconds. On 200,000 random pairs, projected distances correlate with the originals at 0.77 for plain Jaccard and 0.59 for weighted Jaccard.
+  \item \textbf{Clustering.} K-Means on the MDS points (10 random restarts); Ward HAC on the MDS points, with the tree built once and cut at each $k$; and spectral clustering: a spectral embedding of the Jaccard similarity graph ($1 - $ distance), then K-Means on its first $k$ dimensions. This is the standard algorithm, with the embedding computed once for all $k$.
+  \item \textbf{Cluster quality.} Silhouette scores~\cite{rousseeuw} computed on the original Jaccard distances, not the projection. As a chance baseline, we shuffle each tag across games, which keeps every tag's frequency but removes any pattern in which tags appear together, and re-cluster.
+  \item \textbf{Stability.} Adjusted Rand index (ARI)~\cite{hubert} between methods and between K-Means runs with different random seeds.
+  \item \textbf{Value.} A Kruskal--Wallis test~\cite{kruskal} of hours per dollar across clusters, its effect size $\varepsilon^2$ (the share of variation explained by cluster), and a permutation test that shuffles cluster labels.
+  \item \textbf{Interpretation.} For each cluster we list its distinctive tags (those much more common in the cluster than overall) and its median price, playtime and hours per dollar. We visualise clusters with MDS and with linear discriminant analysis (LDA).
+\end{enumerate}
+The whole notebook runs in about 7 minutes and needs about 10\,GB of memory.
+
+\section{What we learned}
+
+\textbf{Tags form real but heavily overlapping groups, and those groups explain under 1\% of the variation in value.}
+
+\subsection*{Clusters are real but weak}
+
+The best silhouette score of any setup is 0.058, on a scale where 1 means perfectly separated clusters and 0 means clusters overlap completely (Table~\ref{tab:silhouette}).
+
+\begin{table}[H]
+\centering
+\begin{tabular}{llrr}
+\toprule
+Distance & Method & Best $k$ & Silhouette \\
+\midrule
+Jaccard & K-Means & 19 & 0.058 \\
+Jaccard & Spectral & 10 & 0.049 \\
+Jaccard & HAC (Ward) & 2 & 0.037 \\
+Weighted Jaccard & K-Means & 20 & 0.053 \\
+Weighted Jaccard & Spectral & 11 & 0.042 \\
+Weighted Jaccard & HAC (Ward) & 9 & 0.030 \\
+\bottomrule
+\end{tabular}
+\caption{Best number of clusters and silhouette score for each setup, all 21,343 games.}
+\label{tab:silhouette}
+\end{table}
+
+Low scores alone do not mean the clusters are noise. With tags shuffled across games, K-Means at $k = 10$ scores $0.007 \pm 0.002$ over 5 shuffles, against 0.053 on the real tags. The structure is also fairly stable: K-Means runs with different seeds agree at ARI 0.69--0.87, and K-Means agrees with spectral clustering at 0.51 (with HAC, 0.32). Figure~\ref{fig:silhouette} shows the silhouette curves.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{silhouette_jaccard.png}
+\caption{Silhouette score by number of clusters, Jaccard distance, all 21,343 games. K-Means scores highest from $k = 4$ up; every score stays below 0.06.}
+\label{fig:silhouette}
+\end{figure}
+
+\subsection*{The clusters are recognisable genres}
+
+At $k = 10$, K-Means finds groups any player would recognise (Figure~\ref{fig:profiles}): turn-based strategy, fantasy RPGs, simulation and management, first-person shooters, story-rich atmospheric adventures, anime visual novels, casual puzzle games, 2D pixel-art action and VR action. Rare tags define clusters better than common ones: 87\% of the anime cluster is tagged ``Anime'', against 15\% of all games. Two clusters are different: the casual puzzle and VR action clusters hold games with only about 5 tags each (the other eight average 16--18), so they group sparsely tagged games rather than a genre.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{cluster_profiles.png}
+\caption{K-Means clusters ($k = 10$, Jaccard), named by their distinctive tags and sorted by median hours per dollar. Dashed lines mark the median across all games.}
+\label{fig:profiles}
+\end{figure}
+
+\subsection*{Value differs between clusters, but barely}
+
+Turn-based strategy games give the most hours per dollar (median 1.35) and RPGs the second most (1.21), while VR action (0.81), anime visual novels (0.84) and story-rich adventures (0.86) give the least. The overall median is 0.98. These differences are statistically significant for all three methods (Kruskal--Wallis $H = 174$--$207$, $p < 10^{-32}$; permutation $p < 0.005$). But the effect size is tiny: cluster membership explains 0.8--0.9\% of the variation in hours per dollar. With 21,343 games, a significance test detects even negligible differences, so the effect size is the number that matters.
+
+\subsection*{Lessons}
+
+\begin{itemize}
+  \item \textbf{Genre tags describe what a game is, not what it is worth.} Hours per dollar varies far more within a genre than between genres.
+  \item \textbf{Jaccard reduces the tag-count problem but does not remove it.} Cluster membership explains 67\% of the variation in tag count under Euclidean K-Means and 54\% under Jaccard K-Means ($k = 10$ for both). How many tags a game has remains a strong signal in any tag-set distance.
+  \item \textbf{Weighting rare tags did not help.} IDF-weighted Jaccard gave no better separation (best silhouette 0.053 vs 0.058, each measured on its own distance), and its MDS projection kept distances less well (0.59 vs 0.77).
+  \item \textbf{Silhouette needs a baseline, and significance needs an effect size.} Without them we would have read our results as either ``no structure'' or ``a strong relationship'', and both would be wrong.
+\end{itemize}
+
+\section{What worked and what did not}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+What we tried & Outcome & How we judged it & What we did next \\
+\midrule
+Euclidean distance on 0/1 tag vectors (intermediate report) & Did not work: best silhouette at $k = 2$--3, and clusters followed tag count & Silhouette curves; cluster tag profiles & Switched to Jaccard distance \\
+Jaccard + HAC with average or complete linkage, directly on the distance table & Did not work: at $k = 10$, average linkage put 844 of 1,000 games in one cluster & Cluster sizes & Used Ward linkage on the MDS projection \\
+Jaccard + classical MDS (100 dimensions) for K-Means and Ward HAC & Worked: projected distances correlate 0.77 with the originals & Correlation on 200,000 random pairs & Kept as the main pipeline \\
+IDF-weighted Jaccard & Did not help: lower silhouette, worse projection (0.59) & Silhouette; MDS correlation & Reported as a negative result \\
+Ward HAC at full scale & Weak: best $k = 2$, the lowest scores, and the least agreement with the other methods (ARI 0.32) & Silhouette; ARI & Treated as the least suitable method \\
+Scaling from 1,000 games to 21,343 & Worked: about 7 minutes in total & Runtime and memory & Distances as one matrix product; top 100 MDS eigenvectors only; HAC tree and spectral embedding built once \\
+LDA to visualise clusters & Partly: clear pictures, but separated by construction & LDA chooses the view using the cluster labels & Used for interpretation only (Figure~\ref{fig:lda}) \\
+\bottomrule
+\end{tabularx}
+\caption{What we tried, how it turned out, and how we pivoted.}
+\end{table}
+
+\textbf{Use of AI.} We used an AI coding assistant (Claude) to help refactor the notebook, scale it to the full dataset and draft this report. Its first attempt at HAC on Jaccard distance used average and complete linkage directly on the distance table; we rejected it after it produced one giant cluster. When we first concluded there was ``no real relationship'', the assistant suggested testing that claim, which led to the chance baseline and the significance tests in Section~5.
+% TODO (team): add any other AI suggestions you rejected, and why.
+
+\section{Ethics evaluation}
+
+\textbf{We judge the direct risk of this project to be low, but the measure we built (hours per dollar by genre) could mislead or be misused if released as a ranking.}
+
+\subsection*{Privacy and data}
+
+The dataset holds store-level data about games, not about players: prices, tags and aggregate playtime. It contains no personal information. The tags and playtime are, however, produced by players' activity, collected by third parties and redistributed on Kaggle. Anyone reusing the work should check the dataset's licence and Steam's terms before any use beyond coursework.
+
+\subsection*{A biased sample and a narrow measure}
+
+Only 24\% of paid games have recorded playtime, so our results describe games popular enough to be tracked, not Steam as a whole. Hours per dollar also rewards length rather than quality. A short, well-made story game scores badly, and so does any game in our lowest-value clusters (VR action, anime visual novels, story-rich adventures). Presented as a ``value score'', it would steer buyers away from those genres for reasons that have nothing to do with enjoyment, and would hurt the developers who make them.
+
+\subsection*{Possible misuse}
+
+\begin{itemize}
+  \item \textbf{Designing for playtime instead of fun.} A publisher could use genre-to-playtime links to push grind or padding into games, raising hours without raising quality.
+  \item \textbf{Recommendation feedback loops.} Our original motivation was recommendation. Recommending within clusters can narrow what players see, favouring large, densely tagged games and hiding niche or sparsely tagged ones. Our two sparse-tag clusters show that games with few tags are grouped by having few tags, not by what they are.
+  \item \textbf{Manipulable inputs.} Tags are applied by users and can be brigaded. A system built on tag clusters inherits that manipulation.
+  \item \textbf{Mature content.} One cluster is defined by ``Sexual Content'' and ``Nudity'' tags. Any recommender built on these clusters would need age gating so it does not surface adult games to minors through similarity.
+\end{itemize}
+
+\subsection*{Benefits and mitigations}
+
+The main benefit is understanding: our negative finding, that genre explains under 1\% of value, is itself a caution against judging games by genre. If we released this work, we would:
+\begin{itemize}
+  \item report hours per dollar with its spread and effect size, never as a single score per genre;
+  \item state the playtime filter and its bias wherever results appear;
+  \item add diversity and age-gating constraints to any recommender built on the clusters.
+\end{itemize}
+On balance, we believe the analysis is safe to share as a research result, but should not be turned into a consumer-facing value ranking without these safeguards.
+
+% TODO: references 2-8 are cited from memory; check volume and issue numbers before submitting.
+\begin{thebibliography}{9}
+\bibitem{dataset} FronkonGames. \emph{Steam Games Dataset.} Kaggle. \url{https://www.kaggle.com/datasets/fronkongames/steam-games-dataset}
+\bibitem{torgerson} W.~S. Torgerson. Multidimensional scaling: I. Theory and method. \emph{Psychometrika}, 17(4), 1952.
+\bibitem{ward} J.~H. Ward. Hierarchical grouping to optimize an objective function. \emph{Journal of the American Statistical Association}, 58(301), 1963.
+\bibitem{ng} A.~Y. Ng, M.~I. Jordan, and Y. Weiss. On spectral clustering: analysis and an algorithm. \emph{NeurIPS 14}, 2002.
+\bibitem{rousseeuw} P.~J. Rousseeuw. Silhouettes: a graphical aid to the interpretation and validation of cluster analysis. \emph{Journal of Computational and Applied Mathematics}, 20, 1987.
+\bibitem{hubert} L. Hubert and P. Arabie. Comparing partitions. \emph{Journal of Classification}, 2(1), 1985.
+\bibitem{kruskal} W.~H. Kruskal and W.~A. Wallis. Use of ranks in one-criterion variance analysis. \emph{Journal of the American Statistical Association}, 47(260), 1952.
+\bibitem{sklearn} F. Pedregosa et al. Scikit-learn: machine learning in Python. \emph{Journal of Machine Learning Research}, 12, 2011.
+\end{thebibliography}
+
+\appendix
+\section{Division of work}
+
+% TODO (team): fill in who did each part.
+\begin{table}[H]
+\centering
+\begin{tabular}{ll}
+\toprule
+Part of the project & Who \\
+\midrule
+Data download and cleaning (\texttt{file\_download.py}) & [name] \\
+Euclidean baseline and intermediate report & [name] \\
+TF-IDF weighting & [name] \\
+Jaccard distance, MDS projection and scaling to the full dataset & [name] \\
+Cluster profiles and bar charts & [name] \\
+Significance tests and chance baseline & [name] \\
+LDA and MDS visualisations & [name] \\
+Report and poster & [name] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Additional figures}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{top_tags_per_cluster.png}
+\caption{Top 8 tags per K-Means cluster (blue) against their share of all games (grey). Clusters 1 and 8 have low shares for every tag: they hold sparsely tagged games.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{silhouette_weighted_jaccard.png}
+\caption{Silhouette score by number of clusters, IDF-weighted Jaccard distance.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{lda_clusters.png}
+\caption{LDA projections of each method's best clustering (top: Jaccard, bottom: weighted Jaccard). LDA chooses the view that best separates the given labels, so clusters look more separated here than they are. HAC's best $k$ is 2, which LDA can only show as a histogram.}
+\label{fig:lda}
+\end{figure}
+
+\end{document}
