@@ -78,8 +78,8 @@ games = games.dropna(subset=["name", "genres", "price", "avg_hours"])
 report("drop missing name/genres/price/playtime", n, len(games))
 
 n = len(games)
-games = games[games["price"] > 0].copy()
-report("price > 0 (excludes free-to-play)", n, len(games))
+games = games[games["price"] >= 0].copy()
+report("price >= 0 (keeps free-to-play)", n, len(games))
 
 n = len(games)
 games = games[games["avg_hours"] > 0].copy()
