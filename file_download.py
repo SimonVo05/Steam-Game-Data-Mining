@@ -195,23 +195,6 @@ report(
     len(games),
 )
 
-# Cut 9: Among games with observed playtime, drop outrageous botted or glitched playtime records
-# while keeping real marathon games (e.g. Dota 2 = 1062h avg / 31.5h med; CS2 = 565h avg / 104h med)
-# and keeping valid games whose playtime is simply unobserved (NaN).
-# Specifically drops:
-#   - avg_hours > 1200: impossible global averages across all owners (e.g. Avem33 at 57,159h = 6.5 yrs)
-#   - median_hours > 300: broken 1-profile SteamSpy samples (e.g. 3-hour visual novels reporting 1,500h median)
-#   - avg_hours > 100 with avg/median > 100x: trading-card bot farms idling cheap games (e.g. KAMI: 3279h avg vs 1.6h med)
-n = len(games)
-avg_to_med_ratio = games["avg_hours"] / np.maximum(games["median_hours"].fillna(0), 1.0 / 60.0)
-is_playtime_anomaly = games["avg_hours"].notna() & (
-    (games["avg_hours"] > 1200.0)
-    | (games["median_hours"].fillna(0) > 300.0)
-    | ((games["avg_hours"] > 100.0) & (avg_to_med_ratio > 100.0))
-)
-games = games[~is_playtime_anomaly].copy()
-report("drop botted & glitched playtime outliers", n, len(games))
-
 # Compute clean, hack-free evaluation & value columns:
 #   - review_score: player approval rate in [0, 1] (every kept game has >= 50 reviews)
 #   - hours_per_dollar: exact avg_hours / price for Paid games (NaN for Free games to avoid dividing by $0 or adding +$1)
